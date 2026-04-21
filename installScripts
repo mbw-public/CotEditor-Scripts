@@ -173,8 +173,12 @@ substitute_tokens() {
     else
         sed "${sed_args[@]}" "$src" >"$dest"
     fi
-    # Make sure scripts are executable
-    chmod 755 "$dest"
+    # .sh files need to be executable; separators and data files (like .awk) do not
+    if [[ $dest == *.sh ]]; then
+        chmod 755 "$dest"
+    else
+        chmod 644 "$dest"
+    fi
 }
 
 # Generate substituted content to stdout (used for dry-run comparison).
