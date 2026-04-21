@@ -1,0 +1,331 @@
+#!/usr/bin/env bash
+# Install CotEditor scripts from src/ to the CotEditor Application Scripts dir
+# Detects installed tool locations and substitutes them into templates.
+# Requires only POSIX tools (bash, find, sed, cp, cmp, mkdir) + osascript.
+
+set -euo pipefail
+
+trap 'printf "${ERROR} at or near line %s:\n\t%s\n" \
+    "$LINENO" "$BASH_COMMAND" >&2' ERR
+
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+function cleanup() {
+    stty sane
+    printf "\n"
+}
+
+ERROR="\e[0;31m[Error]\e[0m"
+WARNING="\e[0;33m[Warning]\e[0m"
+INFO="\e[0;34m[Info]\e[0m"
+
+# Tools whose paths get substituted into @@tool@@ tokens in src/ scripts.
+# Add new tools here when introducing new helper scripts.
+declare -a KNOWN_TOOLS=(
+    prettier
+    eslint
+    gofmt
+    ruff
+    rustfmt
+    sd
+    shellcheck
+    shfmt
+    swiftformat
+)
+
+# Files to ignore when checking for unknown files in destination directories.
+declare -a IGNORED_BASENAMES=(
+    .DS_Store
+)
+
+help() {
+    cat <<EOF
+installScripts
+
+Generates CotEditor helper scripts from templates in src/ by
+substituting @@tool@@ tokens with the user's actual tool paths
+(detected via command -v), then copies them into the CotEditor
+Application Scripts directory.
+
+Files are routed automatically based on filename:
+    - Numbered files (starting with a digit) go to the scripts directory
+      and appear in the CotEditor Script menu
+    - Non-numbered files go to the _lib/ subdirectory and are hidden from
+      the menu — these are helper scripts called by the numbered scripts
+
+BEHAVIOR:
+    - Generates Scripts/ from src/ as a build artifact (gitignored)
+    - Copies files from Scripts/ to the CotEditor scripts directory
+    - Only copies new or changed files (skips identical files)
+    - Skips helper scripts whose required tools are not installed
+    - Warns about unknown files in the CotEditor directory
+    - Warns if the CotEditor scripts directory does not exist
+
+USAGE:
+    ./installScripts [OPTIONS]
+
+OPTIONS:
+    -h, --help      Show this help message and exit
+    -d, --dry-run   Preview actions without making changes
+    -v, --verbose   Show all actions including skipped files
+
+EXAMPLES:
+    ./installScripts
+    ./installScripts --dry-run --verbose
+
+EOF
+}
+
+DRY_RUN=false
+VERBOSE=false
+while [[ $# -gt 0 ]]; do
+    case $1 in
+    -h | --help)
+        help
+        exit
+        ;;
+    -d | --dry-run)
+        DRY_RUN=true
+        shift
+        ;;
+    -v | --verbose)
+        VERBOSE=true
+        shift
+        ;;
+    *)
+        # shellcheck disable=SC2059
+        printf "${ERROR} Invalid argument: '%s'\n" "$1" >&2
+        exit 1
+        ;;
+    esac
+done
+
+maybe_run() {
+    if [[ $DRY_RUN == false ]]; then
+        "$@"
+    fi
+}
+
+# shellcheck disable=SC2059
+[[ $DRY_RUN == true ]] && printf "==> $INFO Starting dry run...\n\n"
+
+REPODIR="$(cd "$(dirname "$0")" && pwd)"
+SRCDIR="$REPODIR/src"
+BUILDDIR="$REPODIR/Scripts"
+SCRIPTDIR="$HOME/Library/Application Scripts/com.coteditor.CotEditor"
+LIBDIR="$SCRIPTDIR/_lib"
+
+if [[ ! -d $SRCDIR ]]; then
+    # shellcheck disable=SC2059
+    printf "==> $ERROR src/ directory not found at %s\n" "$SRCDIR" >&2
+    exit 1
+fi
+
+# Detect each known tool and record its path (or empty if not found).
+# Parallel arrays keep bash 3.2 compatibility (no associative arrays).
+declare -a TOOL_NAMES=()
+declare -a TOOL_PATHS=()
+
+printf "==> Detected tools:\n"
+for tool in "${KNOWN_TOOLS[@]}"; do
+    path="$(command -v "$tool" 2>/dev/null || true)"
+    TOOL_NAMES+=("$tool")
+    TOOL_PATHS+=("$path")
+    if [[ -n $path ]]; then
+        printf "    %-13s %s\n" "$tool" "$path"
+    else
+        # shellcheck disable=SC2059
+        printf "    %-13s ${WARNING} not found — helpers that need it will be skipped\n" "$tool"
+    fi
+done
+printf "\n"
+
+# Return 0 if file at $1 references any tool token with an empty path.
+# Sets MISSING_TOOL to the first missing tool name found.
+MISSING_TOOL=""
+file_has_missing_tool() {
+    local src="$1" tool path
+    MISSING_TOOL=""
+    for ((i = 0; i < ${#TOOL_NAMES[@]}; i++)); do
+        tool="${TOOL_NAMES[$i]}"
+        path="${TOOL_PATHS[$i]}"
+        if [[ -z $path ]] && grep -q "@@${tool}@@" "$src"; then
+            MISSING_TOOL="$tool"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Substitute all @@tool@@ tokens in $1, writing result to $2.
+substitute_tokens() {
+    local src="$1" dest="$2"
+    local tool path sed_args=()
+    for ((i = 0; i < ${#TOOL_NAMES[@]}; i++)); do
+        tool="${TOOL_NAMES[$i]}"
+        path="${TOOL_PATHS[$i]}"
+        [[ -z $path ]] && continue
+        sed_args+=(-e "s|@@${tool}@@|${path}|g")
+    done
+    if [[ ${#sed_args[@]} -eq 0 ]]; then
+        cp "$src" "$dest"
+    else
+        sed "${sed_args[@]}" "$src" >"$dest"
+    fi
+    # Make sure scripts are executable
+    chmod 755 "$dest"
+}
+
+# Generate substituted content to stdout (used for dry-run comparison).
+substitute_tokens_stdout() {
+    local src="$1"
+    local tool path sed_args=()
+    for ((i = 0; i < ${#TOOL_NAMES[@]}; i++)); do
+        tool="${TOOL_NAMES[$i]}"
+        path="${TOOL_PATHS[$i]}"
+        [[ -z $path ]] && continue
+        sed_args+=(-e "s|@@${tool}@@|${path}|g")
+    done
+    if [[ ${#sed_args[@]} -eq 0 ]]; then
+        cat "$src"
+    else
+        sed "${sed_args[@]}" "$src"
+    fi
+}
+
+# True if $1 would differ from $2 after token substitution.
+# Used in dry-run mode where we haven't written Scripts/ yet.
+would_differ() {
+    local src="$1" dest="$2"
+    [[ ! -f $dest ]] && return 0
+    ! substitute_tokens_stdout "$src" | cmp -s - "$dest"
+}
+
+# Install a single file from the build directory (or compare against src in
+# dry-run mode, where the build hasn't happened).
+install_file() {
+    local src_template="$1" built="$2" dest="$3"
+    local basename_src
+    basename_src="$(basename "$src_template")"
+
+    if [[ $DRY_RUN == true ]]; then
+        if [[ ! -f $dest ]]; then
+            printf "    Installing %s (new)\n" "$basename_src"
+        elif would_differ "$src_template" "$dest"; then
+            printf "    Updating %s (changed)\n" "$basename_src"
+        elif [[ $VERBOSE == true ]]; then
+            printf "    Skipping %s (unchanged)\n" "$basename_src"
+        fi
+    else
+        if [[ ! -f $dest ]]; then
+            printf "    Installing %s (new)\n" "$basename_src"
+            cp -p "$built" "$dest"
+        elif ! cmp -s "$built" "$dest"; then
+            printf "    Updating %s (changed)\n" "$basename_src"
+            cp -p "$built" "$dest"
+        elif [[ $VERBOSE == true ]]; then
+            printf "    Skipping %s (unchanged)\n" "$basename_src"
+        fi
+    fi
+}
+
+# True if basename $1 should be ignored when checking for unknown files.
+is_ignored() {
+    local base="$1" ignored
+    for ignored in "${IGNORED_BASENAMES[@]}"; do
+        [[ $base == "$ignored" ]] && return 0
+    done
+    return 1
+}
+
+# ---- Step 1: regenerate Scripts/ from src/ with token substitution ----
+
+printf "==> Generating Scripts/ from src/ templates\n"
+maybe_run mkdir -p "$BUILDDIR"
+
+declare -a known_top=()
+declare -a known_lib=()
+
+# Clear Scripts/ in non-dry-run mode so removed src/ files don't linger
+if [[ $DRY_RUN == false ]]; then
+    find "$BUILDDIR" -mindepth 1 -maxdepth 1 -exec rm -f {} +
+fi
+
+# Process every file in src/ (flat — no subdirectories)
+while IFS= read -r src; do
+    base="$(basename "$src")"
+
+    if file_has_missing_tool "$src"; then
+        # shellcheck disable=SC2059
+        printf "    Skipping %s (needs %s)\n" "$base" "$MISSING_TOOL"
+        continue
+    fi
+
+    if [[ $DRY_RUN == false ]]; then
+        substitute_tokens "$src" "$BUILDDIR/$base"
+    fi
+
+    # Classify by filename for the install step
+    if [[ $base =~ ^[0-9] ]]; then
+        known_top+=("$base")
+    else
+        known_lib+=("$base")
+    fi
+done < <(find "$SRCDIR" -maxdepth 1 -type f | sort)
+
+printf "\n"
+
+# ---- Step 2: copy Scripts/ into the CotEditor directory ----
+
+printf "The CotEditor scripts directory is:\n"
+printf '"%s"\n\n' "${SCRIPTDIR/$HOME/\$HOME}"
+
+if [[ ! -d $SCRIPTDIR ]]; then
+    # shellcheck disable=SC2059
+    printf "==> $WARNING The CotEditor scripts directory does not exist.\n"
+    printf "    Scripts were built in %s but not installed.\n" "$BUILDDIR"
+    exit 0
+fi
+
+maybe_run mkdir -p "$LIBDIR"
+
+# Install numbered files (menu entries)
+for base in "${known_top[@]:-}"; do
+    [[ -z $base ]] && continue
+    install_file "$SRCDIR/$base" "$BUILDDIR/$base" "$SCRIPTDIR/$base"
+done
+
+# Install non-numbered files (helpers)
+for base in "${known_lib[@]:-}"; do
+    [[ -z $base ]] && continue
+    install_file "$SRCDIR/$base" "$BUILDDIR/$base" "$LIBDIR/$base"
+done
+
+# Warn about files in SCRIPTDIR not managed by this script
+while IFS= read -r dest_file; do
+    base="$(basename "$dest_file")"
+    is_ignored "$base" && continue
+    found=false
+    for k in "${known_top[@]:-}"; do
+        [[ $k == "$base" ]] && found=true && break
+    done
+    # shellcheck disable=SC2059
+    [[ $found == false ]] && printf "==> $WARNING Unknown file in ~/%s: %s\n" \
+        "${SCRIPTDIR#"$HOME"/}" "$base"
+done < <(find "$SCRIPTDIR" -maxdepth 1 -type f)
+
+# Warn about files in LIBDIR not managed by this script
+if [[ -d $LIBDIR ]]; then
+    while IFS= read -r dest_file; do
+        base="$(basename "$dest_file")"
+        is_ignored "$base" && continue
+        found=false
+        for k in "${known_lib[@]:-}"; do
+            [[ $k == "$base" ]] && found=true && break
+        done
+        # shellcheck disable=SC2059
+        [[ $found == false ]] && printf "==> $WARNING Unknown file in ~/%s: %s\n" \
+            "${LIBDIR#"$HOME"/}" "$base"
+    done < <(find "$LIBDIR" -maxdepth 1 -type f)
+fi
