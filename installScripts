@@ -45,8 +45,8 @@ installScripts
 
 Generates CotEditor helper scripts from templates in src/ by
 substituting @@tool@@ tokens with the user's actual tool paths
-(detected via command -v), then copies them into the CotEditor
-Application Scripts directory.
+(mise shims if present, otherwise command -v), then copies them
+into the CotEditor Application Scripts directory.
 
 Files are routed automatically based on filename:
     - Numbered files (starting with a digit) go to the scripts directory
@@ -127,13 +127,44 @@ fi
 declare -a TOOL_NAMES=()
 declare -a TOOL_PATHS=()
 
+# CotEditor runs scripts with only this minimal PATH
+MINIMAL_PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+
+# mise shims work outside an activated shell; the install paths that
+# `command -v` finds under `mise activate` don't (Node tools need node on PATH)
+MISE_SHIMS="${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}/shims"
+
+# Print the path to use for tool $1, preferring a mise shim when one exists
+resolve_tool() {
+    local tool="$1"
+    if [[ -x "$MISE_SHIMS/$tool" ]]; then
+        printf "%s\n" "$MISE_SHIMS/$tool"
+    else
+        command -v "$tool" 2>/dev/null || true
+    fi
+}
+
+# True if tool at path $1 runs with only the minimal PATH CotEditor provides
+runs_with_minimal_path() {
+    env -i HOME="$HOME" PATH="$MINIMAL_PATH" "$1" --version >/dev/null 2>&1
+}
+
 printf "==> Detected tools:\n"
 for tool in "${KNOWN_TOOLS[@]}"; do
-    path="$(command -v "$tool" 2>/dev/null || true)"
+    path="$(resolve_tool "$tool")"
     TOOL_NAMES+=("$tool")
     TOOL_PATHS+=("$path")
     if [[ -n $path ]]; then
         printf "    %-13s %s\n" "$tool" "$path"
+        # Node-based tools also need node, which the minimal PATH may lack
+        case $tool in
+        prettier | eslint)
+            if ! runs_with_minimal_path "$path"; then
+                # shellcheck disable=SC2059
+                printf "    %-13s ${WARNING} fails with CotEditor's minimal PATH (node not found?)\n" ""
+            fi
+            ;;
+        esac
     else
         # shellcheck disable=SC2059
         printf "    %-13s ${WARNING} not found — helpers that need it will be skipped\n" "$tool"

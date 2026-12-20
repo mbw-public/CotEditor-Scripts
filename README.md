@@ -140,8 +140,9 @@ Run with `--dry-run` first to preview what will happen:
 
 The installer:
 
-1. **Detects tool locations** using `command -v` and prints a summary showing
-   where each tool was found (or reporting it as missing)
+1. **Detects tool locations** using mise's shims when available, otherwise
+   `command -v`, and prints a summary showing where each tool was found (or
+   reporting it as missing)
 2. **Generates `Scripts/`** from `src/` by substituting `@@tool@@` tokens with
    the detected paths. Helper scripts whose required tools aren't installed
    are skipped with a clear message
@@ -151,8 +152,14 @@ The installer:
 Because CotEditor launched by clicking a file inherits only a minimal PATH
 (`/usr/bin:/bin:/usr/sbin:/sbin`), substituting real tool paths into the
 scripts at install time is what makes them reliably work regardless of how
-you manage your tools (Homebrew, Volta, MacPorts, Cargo, system installers,
+you manage your tools (Homebrew, Volta, mise, MacPorts, Cargo, system installers,
 etc.).
+
+Node-based tools (prettier, eslint) are a special case: they are scripts that
+run `node`, so `node` must be found on that minimal PATH too. Version-manager
+shims handle this, so when mise is installed the installer uses its shims for
+any tool mise manages. The installer also test-runs prettier and eslint with
+the minimal PATH and warns if they fail.
 
 If you later install a new tool or move an existing one, just re-run
 `./installScripts` and the paths will be refreshed.

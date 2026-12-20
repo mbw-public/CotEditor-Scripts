@@ -8,7 +8,8 @@
 if [[ -n ${ESLINT_CONFIG:-} ]]; then
     config="$ESLINT_CONFIG"
 else
-    config=$(fd -I -d 2 -t f 'eslint\.config\.mjs' "$HOME/Projects" 2>/dev/null | head -1)
+    # find (not fd): CotEditor's minimal PATH only includes /usr/bin etc.
+    config=$(find "$HOME/Projects" -maxdepth 2 -type f -name 'eslint.config.mjs' 2>/dev/null | head -1)
 fi
 
 if [[ -z $config ]]; then
