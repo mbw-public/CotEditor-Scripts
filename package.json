@@ -1,0 +1,10 @@
+{
+  "name": "coteditor-scripts",
+  "private": true,
+  "description": "Packages imported by eslint.config.mjs, used by prettier-eslint.sh",
+  "devDependencies": {
+    "@eslint/eslintrc": "^3.3.7",
+    "@eslint/js": "^10.0.1",
+    "globals": "^17.15.0"
+  }
+}

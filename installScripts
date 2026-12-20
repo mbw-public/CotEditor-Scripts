@@ -172,6 +172,17 @@ for tool in "${KNOWN_TOOLS[@]}"; do
 done
 printf "\n"
 
+# This repo's ESLint config, substituted into prettier-eslint.sh only when
+# its npm dependencies are installed (`npm install` creates node_modules/)
+REPO_ESLINT_CONFIG=""
+if [[ -f $REPODIR/eslint.config.mjs && -d $REPODIR/node_modules ]]; then
+    REPO_ESLINT_CONFIG="$REPODIR/eslint.config.mjs"
+    printf "==> ESLint config: %s\n\n" "${REPO_ESLINT_CONFIG/#$HOME/\$HOME}"
+else
+    # shellcheck disable=SC2059
+    printf "==> $INFO Run 'npm install' here to use this repo's ESLint config\n\n"
+fi
+
 # Return 0 if file at $1 references any tool token with an empty path.
 # Sets MISSING_TOOL to the first missing tool name found.
 MISSING_TOOL=""
@@ -199,6 +210,7 @@ substitute_tokens() {
         [[ -z $path ]] && continue
         sed_args+=(-e "s|@@${tool}@@|${path}|g")
     done
+    sed_args+=(-e "s|@@repo_eslint_config@@|${REPO_ESLINT_CONFIG}|g")
     if [[ ${#sed_args[@]} -eq 0 ]]; then
         cp "$src" "$dest"
     else
@@ -222,6 +234,7 @@ substitute_tokens_stdout() {
         [[ -z $path ]] && continue
         sed_args+=(-e "s|@@${tool}@@|${path}|g")
     done
+    sed_args+=(-e "s|@@repo_eslint_config@@|${REPO_ESLINT_CONFIG}|g")
     if [[ ${#sed_args[@]} -eq 0 ]]; then
         cat "$src"
     else
